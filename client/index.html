@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>journal</title>
+  <meta name="description" content="A minimal personal journaling app. Just write.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ═══ MOBILE TOP BAR (hidden on desktop) ═══ -->
+  <div id="mobile-top-bar" class="hidden" role="banner">
+    <button id="mob-back" class="mob-icon-btn" aria-label="Back to journals">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M11 4L6 9l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <span id="mob-title" class="mob-title" role="button" tabindex="0" aria-label="Tap to rename journal">New Journal</span>
+    <span id="mob-save-status" class="mob-save-status" aria-live="polite"></span>
+  </div>
+
+  <!-- ═══ MOBILE JOURNAL LIST SCREEN (hidden on desktop) ═══ -->
+  <div id="journal-list-screen" class="hidden" role="main">
+    <div id="jls-top-bar">
+      <span class="jls-title">journal</span>
+      <div class="jls-actions">
+        <button id="jls-theme" class="mob-icon-btn" aria-label="Toggle theme">◐</button>
+        <button id="jls-account" class="mob-icon-btn" aria-label="Account">⌖</button>
+      </div>
+    </div>
+    <div id="jls-search-wrap">
+      <input id="jls-search" type="search" placeholder="Search journals…" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="jls-grid" role="list" aria-label="Journals"></div>
+  </div>
+
+  <!-- ═══ EDITOR ═══ -->
+  <div id="editor-area">
+    <div id="editor" role="textbox" aria-multiline="true" aria-label="Journal editor"></div>
+  </div>
+
+  <!-- ═══ STATUS BAR (desktop) ═══ -->
+  <div id="status-bar" role="status" aria-live="polite">
+    <div class="status-left">
+      <span id="status-words">0 words</span>
+      <span class="status-sep">·</span>
+      <span id="status-read">0 min</span>
+      <span class="status-sep">·</span>
+      <span id="status-date"></span>
+      <span class="status-sep">·</span>
+      <span id="status-save">Ready</span>
+    </div>
+    <div class="status-right">
+      <span id="status-format"></span>
+      <span id="status-hint" class="status-hint">›/ for commands</span>
+    </div>
+  </div>
+
+  <!-- ═══ MOBILE BOTTOM TOOLBAR (hidden on desktop) ═══ -->
+  <div id="mobile-toolbar" class="hidden" role="toolbar" aria-label="Formatting">
+    <button class="mob-fmt-btn" data-action="bold"        aria-label="Bold"><b>B</b></button>
+    <button class="mob-fmt-btn" data-action="italic"      aria-label="Italic"><i>I</i></button>
+    <button class="mob-fmt-btn" data-action="underline"   aria-label="Underline"><u>U</u></button>
+    <button class="mob-fmt-btn" data-action="strike"      aria-label="Strike"><s>S</s></button>
+    <div class="mob-sep"></div>
+    <button class="mob-fmt-btn" data-action="h1"          aria-label="Heading 1">H1</button>
+    <button class="mob-fmt-btn" data-action="h2"          aria-label="Heading 2">H2</button>
+    <button class="mob-fmt-btn" data-action="h3"          aria-label="Heading 3">H3</button>
+    <div class="mob-sep"></div>
+    <button class="mob-fmt-btn" data-action="bulletList"  aria-label="Bullet list">—</button>
+    <button class="mob-fmt-btn" data-action="orderedList" aria-label="Ordered list">1.</button>
+    <button class="mob-fmt-btn" data-action="taskList"    aria-label="Checklist">✓</button>
+    <button class="mob-fmt-btn" data-action="blockquote"  aria-label="Blockquote">"</button>
+    <button class="mob-fmt-btn" data-action="code"        aria-label="Code">`</button>
+    <div class="mob-sep"></div>
+    <button class="mob-fmt-btn" data-action="undo"        aria-label="Undo">↩</button>
+    <button class="mob-fmt-btn" data-action="redo"        aria-label="Redo">↪</button>
+  </div>
+
+  <!-- ═══ LOADING BAR ═══ -->
+  <div id="loading-bar" role="progressbar" aria-hidden="true"></div>
+
+  <!-- ═══ CONTEXT MENU ═══ -->
+  <div id="context-menu" class="hidden" role="menu" aria-label="Formatting options">
+    <div class="ctx-section-label">Format</div>
+    <button class="ctx-item" data-action="bold" role="menuitem">
+      <span class="ctx-label"><b>B</b> Bold</span>
+      <span class="ctx-shortcut">Ctrl+B</span>
+    </button>
+    <button class="ctx-item" data-action="italic" role="menuitem">
+      <span class="ctx-label"><i>I</i> Italic</span>
+      <span class="ctx-shortcut">Ctrl+I</span>
+    </button>
+    <button class="ctx-item" data-action="underline" role="menuitem">
+      <span class="ctx-label"><u>U</u> Underline</span>
+      <span class="ctx-shortcut">Ctrl+U</span>
+    </button>
+    <button class="ctx-item" data-action="strike" role="menuitem">
+      <span class="ctx-label"><s>S</s> Strikethrough</span>
+      <span class="ctx-shortcut"></span>
+    </button>
+    <button class="ctx-item" data-action="code" role="menuitem">
+      <span class="ctx-label"><code>`</code> Code</span>
+      <span class="ctx-shortcut"></span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <div class="ctx-section-label">Heading</div>
+    <button class="ctx-item" data-action="h1" role="menuitem">
+      <span class="ctx-label">H1 Heading 1</span>
+      <span class="ctx-shortcut"># Space</span>
+    </button>
+    <button class="ctx-item" data-action="h2" role="menuitem">
+      <span class="ctx-label">H2 Heading 2</span>
+      <span class="ctx-shortcut">## Space</span>
+    </button>
+    <button class="ctx-item" data-action="h3" role="menuitem">
+      <span class="ctx-label">H3 Heading 3</span>
+      <span class="ctx-shortcut">### Space</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <div class="ctx-section-label">Block</div>
+    <button class="ctx-item" data-action="bulletList" role="menuitem">
+      <span class="ctx-label">— Bullet list</span>
+      <span class="ctx-shortcut">- Space</span>
+    </button>
+    <button class="ctx-item" data-action="orderedList" role="menuitem">
+      <span class="ctx-label">1. Ordered list</span>
+      <span class="ctx-shortcut">1. Space</span>
+    </button>
+    <button class="ctx-item" data-action="taskList" role="menuitem">
+      <span class="ctx-label">✓ Checklist</span>
+      <span class="ctx-shortcut">- [ ] Space</span>
+    </button>
+    <button class="ctx-item" data-action="blockquote" role="menuitem">
+      <span class="ctx-label">" Blockquote</span>
+      <span class="ctx-shortcut">&gt; Space</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <div class="ctx-section-label">Insert</div>
+    <button class="ctx-item" data-action="insert-table" role="menuitem">
+      <span class="ctx-label">⊞ Insert Table</span>
+      <span class="ctx-shortcut"></span>
+    </button>
+    <!-- Table operations — shown only when cursor is inside a table -->
+    <div id="ctx-table-section" style="display:none">
+      <div class="ctx-sep" role="separator"></div>
+      <div class="ctx-section-label">Table</div>
+      <button class="ctx-item" data-action="table-add-row-before" role="menuitem">
+        <span class="ctx-label">Add row above</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-add-row-after" role="menuitem">
+        <span class="ctx-label">Add row below</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-add-col-before" role="menuitem">
+        <span class="ctx-label">Add column left</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-add-col-after" role="menuitem">
+        <span class="ctx-label">Add column right</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-toggle-header" role="menuitem">
+        <span class="ctx-label">Toggle header row</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-delete-row" role="menuitem">
+        <span class="ctx-label">Delete row</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-delete-col" role="menuitem">
+        <span class="ctx-label">Delete column</span><span class="ctx-shortcut"></span>
+      </button>
+      <button class="ctx-item" data-action="table-delete" role="menuitem">
+        <span class="ctx-label">Delete table</span><span class="ctx-shortcut"></span>
+      </button>
+    </div>
+    <div class="ctx-sep" role="separator"></div>
+    <button class="ctx-item" data-action="undo" role="menuitem">
+      <span class="ctx-label">↩ Undo</span>
+      <span class="ctx-shortcut">Ctrl+Z</span>
+    </button>
+    <button class="ctx-item" data-action="redo" role="menuitem">
+      <span class="ctx-label">↪ Redo</span>
+      <span class="ctx-shortcut">Ctrl+Shift+Z</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <button class="ctx-item" id="ctx-open-spotlight" role="menuitem">
+      <span class="ctx-label">›/ Commands</span>
+      <span class="ctx-shortcut">›/</span>
+    </button>
+  </div>
+
+  <!-- ═══ SPOTLIGHT ═══ -->
+  <div id="spotlight-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div id="spotlight-container">
+      <div class="spotlight-header">
+        <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+          <circle cx="5.5" cy="5.5" r="4" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M9 9l3.5 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+        </svg>
+        <input id="spotlight-input" type="text" placeholder="Search journals or type 'table 4x3'…" autocomplete="off" aria-label="Command search" spellcheck="false">
+        <kbd>ESC</kbd>
+      </div>
+      <div id="spotlight-results" role="listbox"></div>
+      <div class="spotlight-footer">↑↓ navigate · Enter select · Esc close</div>
+    </div>
+  </div>
+
+  <!-- ═══ GENERIC MODAL ═══ -->
+  <div id="overlay" class="overlay hidden" role="dialog" aria-modal="true">
+    <div id="overlay-content" class="overlay-box"></div>
+  </div>
+
+  <!-- ═══ CONFIRM DIALOG ═══ -->
+  <div id="confirm-overlay" class="overlay hidden" role="alertdialog" aria-modal="true">
+    <div id="confirm-box">
+      <div id="confirm-icon" aria-hidden="true"></div>
+      <p id="confirm-title" class="confirm-title"></p>
+      <p id="confirm-msg" class="confirm-msg"></p>
+      <div class="confirm-actions" id="confirm-actions">
+        <button id="confirm-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="confirm-ok" class="btn btn-danger">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ MOBILE ACTION SHEET ═══ -->
+  <div id="mob-action-sheet" class="hidden" role="dialog" aria-modal="true">
+    <div id="mob-action-sheet-inner">
+      <div id="mob-action-sheet-title" class="mob-sheet-title"></div>
+      <div id="mob-action-sheet-btns"></div>
+    </div>
+  </div>
+  <div id="mob-action-sheet-backdrop" class="hidden"></div>
+
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
