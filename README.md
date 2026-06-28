@@ -15,6 +15,8 @@ A minimal personal journaling app. Just write.
 - Rich text editing (bold, italic, headings, lists, blockquotes, tables, checklists)
 - Spotlight command palette (`>/` or `>?`)
 - Drag & drop file insertion
+- Spotify integration (attach currently playing song)
+- Zero-animation, highly-optimized minimalist UI
 - Dark / light theme
 - Cloud sync with JWT auth
 - Export as Markdown or plain text
@@ -39,7 +41,12 @@ DB_URI=your_mongodb_connection_string
 PORT=3000
 JWT_SECRET=your_jwt_secret
 ENCRYPTION_KEY=your_encryption_key
+SPOTIFY_CLIENT_ID=your_spotify_client_id
+SPOTIFY_CLIENT_SECRET=your_spotify_client_secret
+SPOTIFY_REDIRECT_URI=http://127.0.0.1:3000/spotify/callback
 ```
+
+*Note: In production, the app will refuse to start if `JWT_SECRET`, `ENCRYPTION_KEY`, or `DB_URI` are missing to prevent insecure fallbacks.*
 
 ### 3. Run
 
