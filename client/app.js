@@ -160,6 +160,88 @@ const VideoNode = Node.create({
 
 
 // ============================================================
+// CUSTOM TIPTAP NODES: SPOTIFY EMBED
+// ============================================================
+const SpotifyNode = Node.create({
+  name: 'spotify',
+  group: 'block',
+  atom: true,
+  addAttributes() {
+    return {
+      trackId:    { default: null },
+      trackName:  { default: 'Unknown Track' },
+      artistName: { default: '' },
+      albumArt:   { default: '' },
+      trackUrl:   { default: '' },
+    };
+  },
+  parseHTML() {
+    return [{
+      tag: 'div[data-spotify]',
+      getAttrs: el => ({
+        trackId:    el.getAttribute('data-track-id')    || null,
+        trackName:  el.getAttribute('data-track-name')  || '',
+        artistName: el.getAttribute('data-artist-name') || '',
+        albumArt:   el.getAttribute('data-album-art')   || '',
+        trackUrl:   el.getAttribute('data-track-url')   || '',
+      }),
+    }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    const { trackId, trackName, artistName, albumArt, trackUrl } = HTMLAttributes;
+    if (!trackId) return ['div', { 'data-spotify': '' }];
+    return ['div', {
+      'data-spotify':    '',
+      'data-track-id':   trackId,
+      'data-track-name': trackName   || '',
+      'data-artist-name':artistName  || '',
+      'data-album-art':  albumArt    || '',
+      'data-track-url':  trackUrl    || '',
+      class: 'spotify-node',
+    },
+      ['iframe', {
+        src: `https://open.spotify.com/embed/track/${trackId}?utm_source=generator&theme=0`,
+        width: '100%',
+        height: '152',
+        frameborder: '0',
+        allowtransparency: 'true',
+        allow: 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture',
+        loading: 'lazy',
+        style: 'display:block;border:none;border-radius:10px;',
+      }],
+    ];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const { trackId } = node.attrs;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'spotify-node';
+      wrap.setAttribute('data-spotify', '');
+      if (trackId) wrap.setAttribute('data-track-id', trackId);
+      wrap.contentEditable = 'false';
+
+      if (trackId) {
+        const iframe = document.createElement('iframe');
+        iframe.src = `https://open.spotify.com/embed/track/${trackId}?utm_source=generator&theme=0`;
+        iframe.width = '100%';
+        iframe.height = '152';
+        iframe.frameBorder = '0';
+        iframe.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture';
+        iframe.loading = 'lazy';
+        iframe.style.cssText = 'display:block;border:none;border-radius:10px;';
+        wrap.appendChild(iframe);
+      } else {
+        wrap.textContent = 'Spotify track unavailable.';
+      }
+
+      return { dom: wrap };
+    };
+  },
+});
+
+
+// ============================================================
 // STATE
 // ============================================================
 let authToken = localStorage.getItem('authToken');
@@ -171,6 +253,33 @@ let allJournals = [];
 let spotlightIndex = 0;
 let filteredItems = [];
 let editor = null;
+
+// Spotify state
+let spotifyToken        = localStorage.getItem('spotifyToken')        || null;
+let spotifyRefreshToken = localStorage.getItem('spotifyRefreshToken') || null;
+let spotifyTokenExpiry  = parseInt(localStorage.getItem('spotifyTokenExpiry') || '0', 10);
+
+function isSpotifyConnected() {
+  return !!(spotifyToken && Date.now() < spotifyTokenExpiry);
+}
+
+function saveSpotifyTokens({ access_token, refresh_token, expires_in }) {
+  spotifyToken        = access_token;
+  spotifyRefreshToken = refresh_token || spotifyRefreshToken;
+  spotifyTokenExpiry  = Date.now() + (parseInt(expires_in, 10) || 3600) * 1000;
+  localStorage.setItem('spotifyToken',        spotifyToken);
+  localStorage.setItem('spotifyRefreshToken', spotifyRefreshToken || '');
+  localStorage.setItem('spotifyTokenExpiry',  String(spotifyTokenExpiry));
+}
+
+function clearSpotifyTokens() {
+  spotifyToken = null;
+  spotifyRefreshToken = null;
+  spotifyTokenExpiry = 0;
+  localStorage.removeItem('spotifyToken');
+  localStorage.removeItem('spotifyRefreshToken');
+  localStorage.removeItem('spotifyTokenExpiry');
+}
 
 // ============================================================
 // THEME
@@ -241,7 +350,7 @@ function timeSince(date) {
 
 setInterval(() => {
   if (lastSavedAt && !isDirty) {
-    updateSaveStatus('saved', `Saved ${timeSince(lastSavedAt)}`);
+    updateSaveStatusMobile('saved', `Saved ${timeSince(lastSavedAt)}`);
   }
 }, 60000);
 
@@ -311,6 +420,7 @@ editor = new Editor({
     TableHeader,
     AudioNode,
     VideoNode,
+    SpotifyNode,
   ],
   content: '',
   autofocus: true,
@@ -712,6 +822,24 @@ function renderFloat(f) {
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   });
+  // Touch drag
+  toolbar.addEventListener('touchstart', e => {
+    if (e.target.classList.contains('float-close')) return;
+    e.preventDefault();
+    setActiveFloat(f.id);
+    const t0 = e.touches[0];
+    const ox = t0.clientX - f.x, oy = t0.clientY - f.y;
+    const onMove = mv => {
+      const t = mv.touches[0];
+      f.x = t.clientX - ox;
+      f.y = t.clientY - oy;
+      el.style.left = f.x + 'px';
+      el.style.top  = f.y + 'px';
+    };
+    const onUp = () => { document.removeEventListener('touchmove', onMove); document.removeEventListener('touchend', onUp); isDirty = true; };
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+  }, { passive: false });
 
   // ─ RESIZE (bottom-right)
   resHandle.addEventListener('mousedown', e => {
@@ -729,6 +857,24 @@ function renderFloat(f) {
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   });
+  // Touch resize
+  resHandle.addEventListener('touchstart', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    setActiveFloat(f.id);
+    const t0 = e.touches[0];
+    const sx = t0.clientX, sy = t0.clientY, sw = f.w, sh = f.h;
+    const onMove = mv => {
+      const t = mv.touches[0];
+      f.w = Math.max(200, sw + (t.clientX - sx));
+      f.h = Math.max(150, sh + (t.clientY - sy));
+      el.style.width  = f.w + 'px';
+      el.style.height = f.h + 'px';
+    };
+    const onUp = () => { document.removeEventListener('touchmove', onMove); document.removeEventListener('touchend', onUp); isDirty = true; };
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+  }, { passive: false });
 
   // ─ ROTATE (top handle)
   rotHandle.addEventListener('mousedown', e => {
@@ -994,7 +1140,7 @@ function newJournal() {
     isDirty = false;
     updateWordCount();
     updateFormatStatus();
-    updateSaveStatus('', 'Ready');
+    updateSaveStatusMobile('', 'Ready');
     editor?.commands.focus();
   });
 }
@@ -1005,7 +1151,7 @@ function loadJournal(journal) {
   isDirty = false;
   updateWordCount();
   updateFormatStatus();
-  updateSaveStatus('saved', 'Loaded');
+  updateSaveStatusMobile('saved', 'Loaded');
   updateMobTitle();
   if (isMobile()) { hideJournalListScreen(); updateMobSaveStatus('saved', '✓'); }
   hideOverlay();
@@ -1037,7 +1183,7 @@ async function saveJournal() {
   const title = rawText.split('\n').find(l => l.trim())?.substring(0, 80) || 'Untitled';
   const date = getTodayString();
 
-  updateSaveStatus('saving', 'Saving…');
+  updateSaveStatusMobile('saving', 'Saving…');
 
   try {
     if (authToken) {
@@ -1070,10 +1216,10 @@ async function saveJournal() {
 
     isDirty = false;
     lastSavedAt = Date.now();
-    updateSaveStatus('saved', 'Saved ✓');
+    updateSaveStatusMobile('saved', 'Saved ✓');
     await loadJournalList();
   } catch (err) {
-    updateSaveStatus('', 'Save failed');
+    updateSaveStatusMobile('', 'Save failed');
     setStatusMsg('Save failed: ' + err.message, 5000);
   }
 }
@@ -1110,7 +1256,7 @@ async function renameJournal(id, newTitle) {
     if (id === currentJournalId) {
       isDirty = false;
       lastSavedAt = Date.now();
-      updateSaveStatus('saved', 'Saved ✓');
+      updateSaveStatusMobile('saved', 'Saved ✓');
     }
     await loadJournalList();
     setStatusMsg(`Renamed to "${newTitle.trim()}"`, 3000);
@@ -1143,7 +1289,7 @@ async function deleteJournal(id) {
           if (editor) editor.commands.setContent('', false);
           isDirty = false;
           updateWordCount();
-          updateSaveStatus('', 'Deleted');
+          updateSaveStatusMobile('', 'Deleted');
         }
         await loadJournalList();
         setStatusMsg('Journal deleted.', 3000);
@@ -1398,6 +1544,10 @@ const COMMANDS = [
   // Insert
   { id: 'insert-table', label: 'Insert Table',           icon: '⊞',  section: 'Insert', shortcut: '' },
   { id: 'taskList',     label: 'Insert Checklist',       icon: '✓',  section: 'Insert', shortcut: '' },
+  // Spotify
+  { id: 'spotify-connect',      label: 'Connect Spotify',          icon: '♫',  section: 'Spotify', shortcut: '' },
+  { id: 'spotify-disconnect',   label: 'Disconnect Spotify',       icon: '♫',  section: 'Spotify', shortcut: '' },
+  { id: 'spotify-attach-song',  label: 'Attach current song',      icon: '♪',  section: 'Spotify', shortcut: '' },
   // Format
   { id: 'bold',        label: 'Format: Bold',           icon: 'B',  section: 'Format', shortcut: 'Ctrl+B' },
   { id: 'italic',      label: 'Format: Italic',         icon: 'I',  section: 'Format', shortcut: 'Ctrl+I' },
@@ -1415,16 +1565,24 @@ const COMMANDS = [
 
 function getCommandList() {
   const cmds = COMMANDS.filter(c => {
-    if (c.id === 'auth')    return !authToken;
-    if (c.id === 'account') return !!authToken;
-    if (c.id === 'sync')    return !authToken;
-    if (c.id === 'rename')  return !!currentJournalId;
-    if (c.id === 'delete')  return !!currentJournalId;
+    if (c.id === 'auth')                return !authToken;
+    if (c.id === 'account')             return !!authToken;
+    if (c.id === 'sync')                return !authToken;
+    if (c.id === 'rename')              return !!currentJournalId;
+    if (c.id === 'delete')              return !!currentJournalId;
+    if (c.id === 'spotify-connect')     return !isSpotifyConnected();
+    if (c.id === 'spotify-disconnect')  return  isSpotifyConnected();
+    if (c.id === 'spotify-attach-song') return  isSpotifyConnected();
     return true;
   });
   // Update auth label
   const authCmd = cmds.find(c => c.id === 'account');
   if (authCmd && currentUser) authCmd.label = `Account (${currentUser})`;
+  // Update spotify label
+  const spCmd = cmds.find(c => c.id === 'spotify-connect');
+  if (spCmd) spCmd.label = 'Connect Spotify';
+  const spDisCmd = cmds.find(c => c.id === 'spotify-disconnect');
+  if (spDisCmd) spDisCmd.label = 'Disconnect Spotify';
   return cmds;
 }
 
@@ -1440,6 +1598,68 @@ function openSpotlight() {
 function closeSpotlight() {
   spotlightOverlay.classList.add('hidden');
   editor?.commands.focus();
+}
+
+// ── Tiered relevance scorer ────────────────────────────────────
+// Returns a numeric score (higher = better) or null (no match).
+// Tries tiers in priority order so the best quality match always wins.
+function scoreMatch(query, text) {
+  const q = query.toLowerCase().trim();
+  const t = text.toLowerCase();
+  if (!q) return 0;
+
+  // T1 — Exact full match
+  if (t === q) return 10000;
+
+  // T2 — Label starts with query
+  if (t.startsWith(q)) return 8000 - q.length;
+
+  // Split into words for word-level checks
+  const words = t.split(/[\s\-_/]+/).filter(Boolean);
+
+  // T3 — Any word starts with query  ("jou" -> "New Journal")
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].startsWith(q)) return 6000 - i * 50;
+  }
+
+  // T4 — Substring anywhere
+  const subIdx = t.indexOf(q);
+  if (subIdx !== -1) return 4000 - subIdx * 2;
+
+  // T5 — Initialism / acronym match
+  //       Each char of query matches the first char of successive words.
+  //       "cs"  -> "Connect Spotify"
+  //       "as"  -> "Attach current Song"  (skips non-matching words)
+  //       "nj"  -> "New Journal"
+  if (q.length >= 2) {
+    let qi = 0;
+    for (let wi = 0; wi < words.length && qi < q.length; wi++) {
+      if (words[wi][0] === q[qi]) qi++;
+    }
+    if (qi === q.length) return 2800;
+  }
+
+  // T6 — Multi-word prefix: each query word matches start of some text word
+  //       "con sp" -> "Connect Spotify"
+  const qParts = q.split(/\s+/).filter(Boolean);
+  if (qParts.length > 1) {
+    const allMatch = qParts.every(qp => words.some(w => w.startsWith(qp)));
+    if (allMatch) return 2400;
+  }
+
+  // T7 — Fuzzy subsequence (last resort, gated by minimum score)
+  let qi2 = 0, score = 0, lastIdx = -1, run = 0;
+  for (let ti = 0; ti < t.length && qi2 < q.length; ti++) {
+    if (t[ti] !== q[qi2]) { run = 0; continue; }
+    run++;
+    score += 5 + run * 3;
+    if (ti === 0 || /[\s\-_]/.test(t[ti - 1])) score += 10;
+    if (lastIdx >= 0) score -= (ti - lastIdx - 1) * 1.5;
+    lastIdx = ti;
+    qi2++;
+  }
+  if (qi2 < q.length) return null; // chars not all found
+  return score >= 25 ? score : null; // gate: suppress weak fuzzy matches
 }
 
 // Spotlight items = journal results (if query) + commands
@@ -1462,29 +1682,47 @@ function buildSpotlightItems(query) {
   }
 
   if (q) {
-    // Journal search section
-    const matched = allJournals.filter(j => {
-      const titleMatch = (j.title || '').toLowerCase().includes(q);
-      const contentMatch = (j.content || '').replace(/<[^>]*>/g, ' ').toLowerCase().includes(q);
-      return titleMatch || contentMatch;
-    });
-    if (matched.length > 0) {
-      filteredItems.push({ type: 'section', label: 'Journals' });
-      matched.slice(0, 8).forEach(j => filteredItems.push({ type: 'journal', journal: j }));
+    // ── Journal fuzzy search ──────────────────────────────────
+    const scoredJournals = [];
+    for (const j of allJournals) {
+      // Score against title (primary) and a plain-text snippet of content (secondary)
+      const titleScore  = scoreMatch(q, j.title || 'Untitled');
+      const plainBody   = (j.content || '').replace(/<[^>]*>/g, ' ').slice(0, 400);
+      const bodyScore   = scoreMatch(q, plainBody);
+      const best = Math.max(titleScore ?? -Infinity, (bodyScore ?? -Infinity) * 0.6);
+      if (best > -Infinity) scoredJournals.push({ j, score: best });
     }
-    // Filtered commands
-    const cmds = getCommandList().filter(c => c.label.toLowerCase().includes(q) || c.id.includes(q));
-    if (cmds.length > 0) {
+    scoredJournals.sort((a, b) => b.score - a.score);
+    if (scoredJournals.length > 0) {
+      filteredItems.push({ type: 'section', label: 'Journals' });
+      scoredJournals.slice(0, 8).forEach(({ j }) =>
+        filteredItems.push({ type: 'journal', journal: j })
+      );
+    }
+
+    // ── Command fuzzy search ──────────────────────────────────
+    const scoredCmds = [];
+    for (const c of getCommandList()) {
+      const labelScore = scoreMatch(q, c.label);
+      const idScore    = scoreMatch(q, c.id);
+      const best = Math.max(labelScore ?? -Infinity, idScore ?? -Infinity);
+      if (best > -Infinity) scoredCmds.push({ c, score: best });
+    }
+    scoredCmds.sort((a, b) => b.score - a.score);
+    if (scoredCmds.length > 0) {
       filteredItems.push({ type: 'section', label: 'Commands' });
-      cmds.forEach(c => filteredItems.push({ type: 'command', command: c }));
+      scoredCmds.forEach(({ c }) =>
+        filteredItems.push({ type: 'command', command: c })
+      );
     }
   } else {
-    // All journals (recent) then all commands
+    // Empty query — show recents + all commands grouped
     if (allJournals.length > 0) {
       filteredItems.push({ type: 'section', label: 'Recent journals' });
-      allJournals.slice(0, 6).forEach(j => filteredItems.push({ type: 'journal', journal: j }));
+      allJournals.slice(0, 6).forEach(j =>
+        filteredItems.push({ type: 'journal', journal: j })
+      );
     }
-    // Group commands by section
     let lastSection = null;
     getCommandList().forEach(c => {
       if (c.section !== lastSection) {
@@ -1606,6 +1844,9 @@ function executeSpotlightCommand(id) {
     case 'auth':          showAuthForm(); break;
     case 'account':       showAccountPanel(); break;
     case 'help':          showHelp(); break;
+    case 'spotify-connect':      connectSpotify(); break;
+    case 'spotify-disconnect':   disconnectSpotify(); break;
+    case 'spotify-attach-song':  attachCurrentSong(); break;
     case 'insert-table':  showTableDialog(); break;
     default:              applyFormat(id); editor?.commands.focus(); break;
   }
@@ -1732,6 +1973,30 @@ function showAuthForm() {
 }
 
 function showAccountPanel() {
+  const spotifySection = isSpotifyConnected()
+    ? `<div class="account-section">
+        <div class="account-label">Spotify</div>
+        <div class="account-actions">
+          <button class="account-action-btn" id="acc-spotify-attach">
+            <svg width="13" height="13" viewBox="0 0 168 168" fill="none"><circle cx="84" cy="84" r="84" fill="#1DB954"/><path d="M124.1 77.6c-26.6-15.8-70.5-17.3-95.9-9.6-4.1 1.2-8.4-1.1-9.6-5.2-1.2-4.1 1.1-8.4 5.2-9.6 29.1-8.8 77.6-7.1 108.1 11.1 3.6 2.1 4.8 6.8 2.7 10.5-2.2 3.6-6.9 4.8-10.5 2.8zm-1.1 29.4c-1.9 3.1-5.9 4-9 2.1-22.2-13.6-56-17.5-82.3-9.6-3.4 1-7-0.9-8-4.3-1-3.4 0.9-7 4.3-8C56.1 78.3 93 82.7 118.3 98c3.1 1.9 4.1 5.9 2.7 9zm-10.3 28.3c-1.5 2.5-4.8 3.3-7.3 1.8-19.4-11.9-43.8-14.5-72.5-7.9-2.8 0.6-5.5-1.1-6.1-3.9-0.6-2.8 1.1-5.5 3.9-6.1 31.4-7.2 58.4-4.1 80.2 9.2 2.5 1.5 3.3 4.7 1.8 6.9z" fill="white"/></svg>
+            Attach current song
+          </button>
+          <button class="account-action-btn" id="acc-spotify-disconnect">
+            <svg width="13" height="13" viewBox="0 0 168 168" fill="none"><circle cx="84" cy="84" r="84" fill="#1DB954"/><path d="M124.1 77.6c-26.6-15.8-70.5-17.3-95.9-9.6-4.1 1.2-8.4-1.1-9.6-5.2-1.2-4.1 1.1-8.4 5.2-9.6 29.1-8.8 77.6-7.1 108.1 11.1 3.6 2.1 4.8 6.8 2.7 10.5-2.2 3.6-6.9 4.8-10.5 2.8zm-1.1 29.4c-1.9 3.1-5.9 4-9 2.1-22.2-13.6-56-17.5-82.3-9.6-3.4 1-7-0.9-8-4.3-1-3.4 0.9-7 4.3-8C56.1 78.3 93 82.7 118.3 98c3.1 1.9 4.1 5.9 2.7 9zm-10.3 28.3c-1.5 2.5-4.8 3.3-7.3 1.8-19.4-11.9-43.8-14.5-72.5-7.9-2.8 0.6-5.5-1.1-6.1-3.9-0.6-2.8 1.1-5.5 3.9-6.1 31.4-7.2 58.4-4.1 80.2 9.2 2.5 1.5 3.3 4.7 1.8 6.9z" fill="white"/></svg>
+            Disconnect Spotify
+          </button>
+        </div>
+      </div>`
+    : `<div class="account-section">
+        <div class="account-label">Spotify</div>
+        <div class="account-actions">
+          <button class="account-action-btn" id="acc-spotify-connect">
+            <svg width="13" height="13" viewBox="0 0 168 168" fill="none"><circle cx="84" cy="84" r="84" fill="#1DB954"/><path d="M124.1 77.6c-26.6-15.8-70.5-17.3-95.9-9.6-4.1 1.2-8.4-1.1-9.6-5.2-1.2-4.1 1.1-8.4 5.2-9.6 29.1-8.8 77.6-7.1 108.1 11.1 3.6 2.1 4.8 6.8 2.7 10.5-2.2 3.6-6.9 4.8-10.5 2.8zm-1.1 29.4c-1.9 3.1-5.9 4-9 2.1-22.2-13.6-56-17.5-82.3-9.6-3.4 1-7-0.9-8-4.3-1-3.4 0.9-7 4.3-8C56.1 78.3 93 82.7 118.3 98c3.1 1.9 4.1 5.9 2.7 9zm-10.3 28.3c-1.5 2.5-4.8 3.3-7.3 1.8-19.4-11.9-43.8-14.5-72.5-7.9-2.8 0.6-5.5-1.1-6.1-3.9-0.6-2.8 1.1-5.5 3.9-6.1 31.4-7.2 58.4-4.1 80.2 9.2 2.5 1.5 3.3 4.7 1.8 6.9z" fill="white"/></svg>
+            Connect Spotify
+          </button>
+        </div>
+      </div>`;
+
   showOverlay(`
     <h2>Account</h2>
     <p style="font-size:12px;color:var(--text-muted);margin-bottom:16px;">Signed in as <strong style="color:var(--text);">${escapeHtml(currentUser || '')}</strong></p>
@@ -1756,11 +2021,15 @@ function showAccountPanel() {
         </button>
       </div>
     </div>
+    ${spotifySection}
   `);
   document.getElementById('acc-sync').addEventListener('click', () => { hideOverlay(); syncLocalJournals(); });
   document.getElementById('acc-change-pw').addEventListener('click', showChangePassword);
   document.getElementById('acc-signout').addEventListener('click', signOut);
   document.getElementById('acc-delete').addEventListener('click', deleteAccount);
+  document.getElementById('acc-spotify-connect')?.addEventListener('click', () => { hideOverlay(); connectSpotify(); });
+  document.getElementById('acc-spotify-disconnect')?.addEventListener('click', () => { hideOverlay(); disconnectSpotify(); });
+  document.getElementById('acc-spotify-attach')?.addEventListener('click', () => { hideOverlay(); attachCurrentSong(); });
 }
 
 function showChangePassword() {
@@ -2003,6 +2272,111 @@ function showMobRename() {
 }
 
 // ============================================================
+// SPOTIFY
+// ============================================================
+function connectSpotify() {
+  if (isMobile()) {
+    // Mobile browsers block popups — do a full-page redirect instead.
+    // Save first so no work is lost when the page navigates away.
+    const doRedirect = () => { window.location.href = '/api/spotify/auth'; };
+    if (isDirty && editor && editor.getText().trim()) {
+      saveJournal().then(doRedirect);
+    } else {
+      doRedirect();
+    }
+    return;
+  }
+
+  // Desktop: open a small popup so the user stays on the page
+  const w = 480, h = 640;
+  const left = Math.round(window.screenX + (window.outerWidth  - w) / 2);
+  const top  = Math.round(window.screenY + (window.outerHeight - h) / 2);
+  const popup = window.open(
+    '/api/spotify/auth',
+    'spotify-auth',
+    `width=${w},height=${h},left=${left},top=${top},toolbar=no,menubar=no,status=no`
+  );
+  if (!popup) {
+    // Popup was blocked even on desktop — fall back to redirect
+    window.location.href = '/api/spotify/auth';
+    return;
+  }
+
+  // Listen for the postMessage sent by the callback page
+  function onSpotifyMessage(e) {
+    if (e.origin !== window.location.origin) return;
+    if (!e.data || e.data.type !== 'spotify-auth') return;
+    window.removeEventListener('message', onSpotifyMessage);
+    saveSpotifyTokens(e.data);
+    setStatusMsg('✓ Spotify connected!', 4000);
+    try { popup.close(); } catch {}
+  }
+  window.addEventListener('message', onSpotifyMessage);
+
+  // Clean up listener if user closes popup manually without completing
+  const watchClose = setInterval(() => {
+    if (popup.closed) {
+      clearInterval(watchClose);
+      window.removeEventListener('message', onSpotifyMessage);
+    }
+  }, 500);
+}
+
+function disconnectSpotify() {
+  clearSpotifyTokens();
+  setStatusMsg('Spotify disconnected.', 3000);
+}
+
+async function attachCurrentSong() {
+  if (!isSpotifyConnected()) {
+    const hint = isMobile() ? 'Type >/ in the editor → Connect Spotify.' : '›/ → Connect Spotify.';
+    setStatusMsg('Connect Spotify first. ' + hint, 4000);
+    return;
+  }
+  setStatusMsg('Fetching current track…');
+  showLoading();
+  try {
+    const res = await fetch('/api/spotify/now-playing', {
+      headers: { 'x-spotify-token': spotifyToken },
+    });
+    if (res.status === 401) {
+      clearSpotifyTokens();
+      setStatusMsg('Spotify session expired. Please reconnect.', 5000);
+      return;
+    }
+    const data = await res.json();
+    if (!data.playing || !data.trackId) {
+      setStatusMsg('Nothing is playing on Spotify right now.', 4000);
+      return;
+    }
+    editor?.chain().focus().insertContent({
+      type: 'spotify',
+      attrs: {
+        trackId:    data.trackId,
+        trackName:  data.trackName,
+        artistName: data.artistName,
+        albumArt:   data.albumArt,
+        trackUrl:   data.trackUrl,
+      },
+    }).run();
+    isDirty = true;
+    setStatusMsg(`♪ Attached: ${data.trackName} — ${data.artistName}`, 5000);
+  } catch (err) {
+    setStatusMsg('Failed to fetch track: ' + err.message, 4000);
+  } finally {
+    hideLoading();
+  }
+}
+
+// Handle Spotify OAuth callback: clean up any leftover URL hash
+function handleSpotifyHashCallback() {
+  if (window.location.hash) {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+}
+
+
+// ============================================================
 // MOBILE ACTION SHEET
 // ============================================================
 const mobActionSheet     = document.getElementById('mob-action-sheet');
@@ -2025,15 +2399,15 @@ function showMobSheet(title, buttons, onCancel) {
     mobActionBtns.appendChild(btn);
   });
   mobActionSheet.classList.remove('hidden');
+  mobActionSheet.classList.add('visible');
   mobActionBackdrop.classList.remove('hidden');
-  requestAnimationFrame(() => mobActionSheet.classList.add('visible'));
 }
 
 function hideMobSheet() {
   if (!mobActionSheet) return;
   mobActionSheet.classList.remove('visible');
+  mobActionSheet.classList.add('hidden');
   mobActionBackdrop.classList.add('hidden');
-  setTimeout(() => mobActionSheet.classList.add('hidden'), 260);
 }
 
 mobActionBackdrop?.addEventListener('click', hideMobSheet);
@@ -2242,14 +2616,24 @@ document.addEventListener('keydown', (e) => {
   else if (key === 'n') { e.preventDefault(); guardAction(newJournal); }
   else if (key === 'o') { e.preventDefault(); isMobile() ? showJournalListScreen() : showJournalListOverlay(); }
   else if (key === '/') { e.preventDefault(); openSpotlight(); }
+  else if (key === 'm') {
+    e.preventDefault();
+    const recent = allJournals[0];
+    if (recent) guardAction(() => loadJournal(recent));
+    else setStatusMsg('No journals yet.', 3000);
+  }
 });
 
 // ============================================================
-// AUTOSAVE (every 30s if dirty)
+// AUTOSAVE (2s debounce after last change)
 // ============================================================
-setInterval(() => {
-  if (isDirty && editor && editor.getText().trim()) saveJournal();
-}, 30000);
+let _autosaveTimer = null;
+editor.on('update', () => {
+  if (_autosaveTimer) clearTimeout(_autosaveTimer);
+  _autosaveTimer = setTimeout(() => {
+    if (isDirty && editor && editor.getText().trim()) saveJournal();
+  }, 2000);
+});
 
 // ============================================================
 // INIT
@@ -2257,6 +2641,7 @@ setInterval(() => {
 (async () => {
   updateWordCount();
   updateFormatStatus();
+  handleSpotifyHashCallback();
   await loadJournalList();
 
   if (isMobile()) {

@@ -9,6 +9,8 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
+const https = require('https');
+const querystring = require('querystring');
 require('dotenv').config({ path: '../.env' });
 const mammoth = require('mammoth');
 
@@ -58,9 +60,37 @@ function hashContent(title, content) {
 
 // -------- HELMET (security headers) --------
 app.use(helmet({
-  contentSecurityPolicy: false,   // disabled so CDN scripts (esm.sh, Google Fonts) work
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc:  ["'self'", "'unsafe-inline'", "https://esm.sh"],
+      styleSrc:   ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc:    ["'self'", "https://fonts.gstatic.com"],
+      imgSrc:     ["'self'", "data:", "blob:", "https:"],
+      mediaSrc:   ["'self'", "blob:"],
+      frameSrc:   ["https://open.spotify.com"],
+      connectSrc: ["'self'", "https://esm.sh", "https://api.spotify.com", "https://accounts.spotify.com"],
+      objectSrc:  ["'none'"],
+      workerSrc:  ["'self'", "blob:"],
+    },
+  },
   crossOriginEmbedderPolicy: false,
 }));
+
+// -------- STARTUP ENV VALIDATION --------
+(function validateEnv() {
+  const missing = [];
+  if (!process.env.JWT_SECRET)      missing.push('JWT_SECRET (using insecure fallback — all tokens are public!)');
+  if (!process.env.ENCRYPTION_KEY)  missing.push('ENCRYPTION_KEY (using ephemeral key — data unreadable after restart!)');
+  if (!process.env.DB_URI)          missing.push('DB_URI (database connection will fail!)');
+  if (missing.length) {
+    missing.forEach(m => console.error('[CONFIG] MISSING ENV VAR:', m));
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[FATAL] Refusing to start in production with missing required env vars.');
+      process.exit(1);
+    }
+  }
+})();
 
 // -------- CORS --------
 const allowedOrigins = process.env.ALLOWED_ORIGIN
@@ -462,6 +492,272 @@ app.post('/api/upload/media', authenticate, (req, res) => {
 
     res.json({ url, type, name, size: req.file.size, convertedHtml });
   });
+});
+
+
+// ======================================================
+// SPOTIFY INTEGRATION
+// ======================================================
+const SPOTIFY_CLIENT_ID     = process.env.SPOTIFY_CLIENT_ID     || '';
+const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || '';
+const SPOTIFY_REDIRECT_URI  = process.env.SPOTIFY_REDIRECT_URI || `http://127.0.0.1:${process.env.PORT || 3000}/spotify/callback`;
+
+// In-memory state store (state → { created })
+const _spotifyStates = new Map();
+
+// Prune states older than 10 minutes every minute
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of _spotifyStates) {
+    if (now - v.created > 10 * 60 * 1000) _spotifyStates.delete(k);
+  }
+}, 60 * 1000);
+
+// Step 1 — redirect to Spotify
+app.get('/api/spotify/auth', (req, res) => {
+  if (!SPOTIFY_CLIENT_ID) return res.status(500).json({ error: 'Spotify not configured.' });
+  const state = crypto.randomBytes(16).toString('hex');
+  _spotifyStates.set(state, { created: Date.now() });
+  const scope = 'user-read-currently-playing user-read-playback-state';
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: SPOTIFY_CLIENT_ID,
+    scope,
+    redirect_uri: SPOTIFY_REDIRECT_URI,
+    state,
+  });
+  res.redirect('https://accounts.spotify.com/authorize?' + params.toString());
+});
+
+// Step 2 — exchange code for token, show success page
+app.get('/spotify/callback', async (req, res) => {
+  const { code, state, error } = req.query;
+
+  // Helper: render an error page
+  const errPage = (msg) => res.send(spotifyCallbackPage({ error: msg }));
+
+  if (error) return errPage(error);
+  if (!state || !_spotifyStates.has(state)) return errPage('Invalid or expired state. Please try again.');
+  _spotifyStates.delete(state);
+
+  try {
+    const tokenRes = await new Promise((resolve, reject) => {
+      const body = querystring.stringify({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: SPOTIFY_REDIRECT_URI,
+      });
+      const credentials = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString('base64');
+      const options = {
+        hostname: 'accounts.spotify.com',
+        path: '/api/token',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(body),
+          'Authorization': `Basic ${credentials}`,
+        },
+      };
+      const request = https.request(options, (r) => {
+        let data = '';
+        r.on('data', chunk => data += chunk);
+        r.on('end', () => resolve({ status: r.statusCode, body: data }));
+      });
+      request.on('error', reject);
+      request.write(body);
+      request.end();
+    });
+
+    const tokenData = JSON.parse(tokenRes.body);
+    if (tokenRes.status !== 200 || !tokenData.access_token) {
+      return errPage(tokenData.error || 'Token exchange failed. Please try again.');
+    }
+
+    res.send(spotifyCallbackPage({
+      access_token:  tokenData.access_token,
+      refresh_token: tokenData.refresh_token || '',
+      expires_in:    tokenData.expires_in    || 3600,
+    }));
+  } catch (err) {
+    console.error('[SPOTIFY] callback error:', err.message);
+    errPage('Something went wrong on our end. Please try again.');
+  }
+});
+
+// Builds the HTML page shown after Spotify OAuth
+function spotifyCallbackPage(data) {
+  const isError = !!data.error;
+  const safeData = isError ? '{}' : JSON.stringify({
+    access_token:  data.access_token,
+    refresh_token: data.refresh_token,
+    expires_in:    data.expires_in,
+  });
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${isError ? 'Connection Failed' : 'Spotify Connected'} — journal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'JetBrains Mono', monospace;
+      background: #0d0d0d;
+      color: #e0e0e0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      background: #111;
+      border: 1px solid ${isError ? '#ff4d4d' : '#1DB954'};
+      border-radius: 12px;
+      padding: 40px 36px;
+      max-width: 380px;
+      width: 100%;
+      text-align: center;
+    }
+    .icon {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    h1 {
+      font-size: 18px;
+      font-weight: 700;
+      color: ${isError ? '#ff4d4d' : '#1DB954'};
+      margin-bottom: 10px;
+      letter-spacing: 0.02em;
+    }
+    p {
+      font-size: 12px;
+      color: #8a8a9a;
+      line-height: 1.7;
+      margin-bottom: 28px;
+    }
+    button {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 12px 28px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      letter-spacing: 0.04em;
+      background: ${isError ? '#ff4d4d' : '#1DB954'};
+      color: ${isError ? '#fff' : '#000'};
+    }
+    button:hover { opacity: 0.85; }
+    button:active { opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">
+      ${isError
+        ? `<svg width="48" height="48" viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="23" stroke="#ff4d4d" stroke-width="2"/><path d="M16 16l16 16M32 16L16 32" stroke="#ff4d4d" stroke-width="2.5" stroke-linecap="round"/></svg>`
+        : `<svg viewBox="0 0 168 168" width="56" height="56" xmlns="http://www.w3.org/2000/svg"><circle cx="84" cy="84" r="84" fill="#1DB954"/><path d="M124.1 77.6c-26.6-15.8-70.5-17.3-95.9-9.6-4.1 1.2-8.4-1.1-9.6-5.2-1.2-4.1 1.1-8.4 5.2-9.6 29.1-8.8 77.6-7.1 108.1 11.1 3.6 2.1 4.8 6.8 2.7 10.5-2.2 3.6-6.9 4.8-10.5 2.8zm-1.1 29.4c-1.9 3.1-5.9 4-9 2.1-22.2-13.6-56-17.5-82.3-9.6-3.4 1-7-.9-8-4.3-1-3.4.9-7 4.3-8C56.1 78.3 93 82.7 118.3 98c3.1 1.9 4.1 5.9 2.7 9zm-10.3 28.3c-1.5 2.5-4.8 3.3-7.3 1.8-19.4-11.9-43.8-14.5-72.5-7.9-2.8.6-5.5-1.1-6.1-3.9-.6-2.8 1.1-5.5 3.9-6.1 31.4-7.2 58.4-4.1 80.2 9.2 2.5 1.5 3.3 4.7 1.8 6.9z" fill="white"/></svg>`
+      }
+    </div>
+    <h1 id="title">${isError ? 'Connection failed' : 'You\'re connected!'}</h1>
+    <p id="msg">${isError
+      ? `<strong style="color:#ff4d4d">${data.error}</strong><br>Close this window and try again.`
+      : 'Spotify is now linked to your journal. You can attach your currently playing track from the command palette.'
+    }</p>
+    <button id="action-btn">${isError ? 'Close' : 'Got it'}</button>
+  </div>
+
+  <script>
+    const tokenData = ${safeData};
+    const isError   = ${isError};
+    const btn       = document.getElementById('action-btn');
+    const msg       = document.getElementById('msg');
+    const isPopup   = !!(window.opener && window.opener !== window);
+
+    if (!isError) {
+      if (isPopup) {
+        // Desktop popup — send token to parent and offer to close
+        try {
+          window.opener.postMessage({ type: 'spotify-auth', ...tokenData }, window.location.origin);
+        } catch(e) {}
+        btn.textContent = 'Close window';
+        btn.onclick = () => window.close();
+      } else {
+        // Mobile full-page redirect — write token directly to localStorage
+        try {
+          const expiry = Date.now() + (tokenData.expires_in || 3600) * 1000;
+          localStorage.setItem('spotifyToken',        tokenData.access_token);
+          localStorage.setItem('spotifyRefreshToken', tokenData.refresh_token || '');
+          localStorage.setItem('spotifyTokenExpiry',  String(expiry));
+        } catch(e) {}
+        msg.innerHTML = 'Spotify is now linked to your journal.<br>Tap below to return to your writing.';
+        btn.textContent = 'Return to journal';
+        btn.onclick = () => { window.location.href = '/'; };
+      }
+    } else {
+      btn.onclick = () => {
+        if (isPopup) window.close();
+        else window.location.href = '/';
+      };
+    }
+  </script>
+</body>
+</html>`;
+}
+
+
+// Step 3 — proxy now-playing (token comes from client)
+app.get('/api/spotify/now-playing', async (req, res) => {
+  const token = req.headers['x-spotify-token'];
+  if (!token) return res.status(401).json({ error: 'No Spotify token provided.' });
+
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const options = {
+        hostname: 'api.spotify.com',
+        path: '/v1/me/player/currently-playing',
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${token}` },
+      };
+      const request = https.request(options, (r) => {
+        let data = '';
+        r.on('data', chunk => data += chunk);
+        r.on('end', () => resolve({ status: r.statusCode, body: data }));
+      });
+      request.on('error', reject);
+      request.end();
+    });
+
+    if (result.status === 204 || !result.body) {
+      return res.json({ playing: false });
+    }
+    if (result.status === 401) {
+      return res.status(401).json({ error: 'Spotify token expired.' });
+    }
+    const data = JSON.parse(result.body);
+    if (!data.item) return res.json({ playing: false });
+
+    res.json({
+      playing: data.is_playing,
+      trackId:    data.item.id,
+      trackName:  data.item.name,
+      artistName: data.item.artists?.map(a => a.name).join(', ') || '',
+      albumArt:   data.item.album?.images?.[0]?.url || '',
+      trackUrl:   data.item.external_urls?.spotify || '',
+    });
+  } catch (err) {
+    console.error('[SPOTIFY] now-playing error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch now playing.' });
+  }
 });
 
 
